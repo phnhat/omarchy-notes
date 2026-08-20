@@ -1,0 +1,5 @@
+*.bak
+*.bak.*
+
+# local dev files, not shipped
+docs/

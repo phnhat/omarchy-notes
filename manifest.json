@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "id": "rdf.notes",
+  "name": "Notes",
+  "version": "1.0.1",
+  "author": "Robin Fuller",
+  "description": "Plain notepad in the bar that saves itself, plus a clip shelf: park the clipboard, copy any clip back with one click. Pinnable card.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Notes",
+    "description": "Autosaving notepad with a clipboard holding shelf and a pin to keep the card open.",
+    "category": "Productivity",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "dir": "~/.local/share/omarchy-notes",
+      "maxHeight": 620,
+      "width": 400,
+      "maxClips": 30,
+      "clipRows": 5
+    },
+    "schema": [
+      {
+        "key": "maxHeight",
+        "type": "integer",
+        "label": "Max card height (px)",
+        "min": 240,
+        "max": 1400,
+        "step": 20,
+        "defaultValue": 620
+      },
+      {
+        "key": "width",
+        "type": "integer",
+        "label": "Card width (px)",
+        "min": 260,
+        "max": 900,
+        "step": 20,
+        "defaultValue": 400
+      },
+      {
+        "key": "maxClips",
+        "type": "integer",
+        "label": "Clips kept",
+        "min": 1,
+        "max": 200,
+        "step": 1,
+        "defaultValue": 30
+      },
+      {
+        "key": "clipRows",
+        "type": "integer",
+        "label": "Clip rows visible before scrolling",
+        "min": 1,
+        "max": 20,
+        "step": 1,
+        "defaultValue": 5
+      }
+    ]
+  }
+}
