@@ -10,7 +10,7 @@ Pinnable, IPC-drivable.
 - **The pad** — a free-text editor over `~/.local/share/omarchy-notes/notes.md`.
   Click the icon and the cursor is already in the text. It autosaves ~500 ms
   after the last keystroke (atomic write; also flushed on close, on pin, and
-  `Ctrl+S` if you're twitchy). The subtitle shows `Saving…` / `Saved`. The
+  `Ctrl+S` if you're twitchy). The
   file is watched, so edits from nvim or a synced copy show up live (your
   unsaved keystrokes win if both happen at once). The pad grows with its
   content up to the card's max height, then scrolls.
@@ -19,20 +19,19 @@ Pinnable, IPC-drivable.
 - **Clips** — a holding shelf for the clipboard. `󰅇 paste` (or `v` when the
   shelf has keyboard focus) takes whatever is on the clipboard and puts it on
   the shelf, newest first. Click a clip, or its 󰆏 button, and it's back on
-  the clipboard (`wl-copy`) ready to paste somewhere else; the subtitle
+  the clipboard (`wl-copy`) ready to paste somewhere else; the hint row
   flashes "Copied". Multi-line clips show their first line + a line count and
   the full text on hover. Hover a row for the ✕. `clear` empties the shelf.
   Stored in `clips.json` next to the notes, capped at `maxClips` (30).
-- **Pin** — the button top-right (or `Ctrl+P`, or middle-click the bar
-  icon). Unpinned, the card is a normal popout: click outside to dismiss.
+- **Pin** — `Ctrl+P` (or middle-click the bar icon). Unpinned, the card is a normal popout: click outside to dismiss.
   Pinned, it becomes an ordinary floating window (title `rdf.notes`), so it
   stacks like one: click another window and that one comes over the note,
   click the note and it comes back. The bar icon brings a buried note (or one
   on another workspace) to the front on this workspace, and closes it only
   when it is already focused. Pin state persists in `state.json`.
-- **Move and resize** — pinned, drag the card's header (title/icon row), or
-  move and resize it like any window (`Super`+drag). Double-click the header
-  to put it back under the bar icon. Position and size are saved in
+- **Move and resize** — pinned, drag the `ctrl+p pin · esc close` hint row
+  along the bottom, or move and resize it like any window (`Super`+drag).
+  Double-click the hint row to put it back under the bar icon. Position and size are saved in
   `state.json` and clamped to the screen when it opens. On each showing the
   plugin registers a Hyprland float rule for its window through `hyprctl
   eval` and Omarchy's `o.window`, so floating workspaces leave its size and

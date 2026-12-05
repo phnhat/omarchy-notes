@@ -54,7 +54,7 @@ Panel {
   property bool cursorActive: false
   property int cursorIndex: 0
 
-  // Transient one-liner shown in the hero meta ("Copied", ...).
+  // Transient one-liner shown in place of the key hint ("Copied", ...).
   property string notice: ""
 
   readonly property bool pinned: store.pinned
@@ -66,12 +66,6 @@ Panel {
     if (t.charAt(t.length - 1) === "\n") n--
     return n
   }
-  readonly property string heroMeta: {
-    if (notice !== "") return notice
-    var status = (store.dirty || store.saving) ? "Saving…" : "Saved"
-    return status + " · " + (pinned ? "pinned · drag to move" : "click outside to close")
-  }
-
   // Whichever surface is showing owns the live content item.
   readonly property Item contentItem: pinned ? pinnedLoader.item : kbLoader.item
 
@@ -549,9 +543,8 @@ Panel {
       }
 
       // Everything but the editor, so the editor can grow to fill what's left.
-      readonly property real chromeHeight: hero.height + sep.height
-                                           + clipsBlock.height + footer.height
-                                           + column.spacing * 4
+      readonly property real chromeHeight: clipsBlock.height + footer.height
+                                           + column.spacing * 2
       readonly property real editorMin: Style.space(150)
       readonly property real editorMax: Math.max(editorMin, root.cardCap - kbPanel.verticalContentInset - chromeHeight)
 
@@ -573,18 +566,16 @@ Panel {
           else if (t === "C") store.clearClips()
         }
 
-        // Pinned only: the header is a drag handle that hands the move to
-        // Hyprland (double-click = back under the icon). Declared before the
-        // column so the pin button, which sits above it, keeps its own
-        // clicks; the hero's labels don't take the mouse, so presses on them
-        // fall through to here.
+        // Pinned only: the hint row along the bottom is a drag handle that
+        // hands the move to Hyprland (double-click = back under the icon).
+        // Its text doesn't take the mouse, so presses fall through to here.
         MouseArea {
           id: dragArea
           enabled: root.pinned
-          x: column.x + hero.x
-          y: column.y + hero.y
-          width: Math.max(0, hero.width - hero.trailingInset)
-          height: hero.height
+          x: column.x + footer.x
+          y: column.y + footer.y
+          width: footer.width
+          height: footer.height
           acceptedButtons: Qt.LeftButton
           hoverEnabled: true
           cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
@@ -614,37 +605,6 @@ Panel {
           anchors.right: parent.right
           anchors.top: parent.top
           spacing: Style.space(10)
-
-          PanelHero {
-            id: hero
-            width: parent.width
-            title: "Notes"
-            meta: root.heroMeta
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            iconComponent: Component {
-              Text {
-                text: "󰠮"
-                color: root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: Style.font.display
-              }
-            }
-            trailingControl: Component {
-              PanelActionButton {
-                iconText: root.pinned ? "󰐃" : "󰤱"
-                bordered: true
-                hasCursor: root.pinned
-                foreground: root.foreground
-                hoverColor: root.foreground
-                fontFamily: root.fontFamily
-                tooltipText: root.pinned ? "Unpin — closes when you click away (ctrl+p)" : "Pin — stays open while you work (ctrl+p)"
-                onClicked: root.setPinned(!root.pinned)
-              }
-            }
-          }
-
-          PanelSeparator { id: sep; foreground: root.foreground }
 
           // -- the pad --
           BorderSurface {
@@ -832,29 +792,17 @@ Panel {
             }
           }
 
-          // -- footer --
+          // -- footer: just the key hint (or a moment's notice) --
           Item {
             id: footer
             width: parent.width
-            implicitHeight: Math.max(footLeft.implicitHeight, footRight.implicitHeight)
+            implicitHeight: hint.implicitHeight
 
             Text {
-              id: footLeft
-              anchors.left: parent.left
-              anchors.leftMargin: Style.space(4)
-              text: "notes.md · " + root.lineCount + (root.lineCount === 1 ? " line" : " lines")
-              color: root.dim
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              elide: Text.ElideRight
-              width: parent.width - footRight.implicitWidth - Style.space(16)
-            }
-
-            Text {
-              id: footRight
+              id: hint
               anchors.right: parent.right
               anchors.rightMargin: Style.space(4)
-              text: (root.clips.length > 0 ? "tab clips · " : "") + "ctrl+p pin · esc close"
+              text: root.notice !== "" ? root.notice : "ctrl+p pin · esc close"
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
