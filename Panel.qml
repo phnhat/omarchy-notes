@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
+import Quickshell.Hyprland
 import qs.Commons
 import qs.Ui
 import "Links.js" as Links
@@ -234,7 +235,7 @@ Panel {
     function unpin(): string { root.setPinned(false); return "ok" }
     function togglePin(): string { root.setPinned(!root.pinned); return root.pinned ? "pinned" : "unpinned" }
     // Move the pinned card to x,y (screen px from top-left), or back under the icon.
-    function moveTo(x: int, y: int): string { var p = root.clampToScreen(x, y); store.setPinPos(p.x, p.y); return p.x + "," + p.y }
+    function moveTo(x: int, y: int): string { var p = root.moveWindowTo(x, y); return p.x + "," + p.y }
     function resetPosition(): string { root.resetPosition(); return "ok" }
     // Append a line to the notepad.
     function append(text: string): string { store.append(text); return "ok" }
@@ -252,7 +253,7 @@ Panel {
     function state(): string {
       return JSON.stringify({
         opened: root.opened, pinned: root.pinned, dir: root.dataDir,
-        position: store.hasPinPos ? { x: root.pinnedPos.x, y: root.pinnedPos.y } : null,
+        window: store.hasPinPos ? { x: store.pinX, y: store.pinY, w: store.pinW, h: store.pinH } : null,
         notes: store.notesPath, lines: root.lineCount, dirty: store.dirty,
         clips: root.clips
       })
@@ -269,7 +270,7 @@ Panel {
     tooltipText: "Notes"
     onPressed: function(buttonCode) {
       if (buttonCode === Qt.MiddleButton) root.setPinned(!root.pinned)
-      else root.toggle()
+      else root.summonOrToggle()
     }
   }
 
@@ -293,11 +294,35 @@ Panel {
     }
   }
 
-  // ---- pinned: small persistent surface under the icon -------------------------
+  // ---- pinned: a real floating window -------------------------------------------
+  //
+  // Pinned, the card is an ordinary xdg toplevel rather than a layer surface,
+  // so Hyprland stacks it like any other floating window: click Chrome and
+  // Chrome comes over it, click the note (or its bar icon) and it comes back.
+  // A layer surface can only sit above every window (Top) or below all of
+  // them (Bottom), never in between.
+  //
+  // Before each showing, a named Hyprland rule (via `hyprctl eval`) floats it
+  // at its saved spot and size. It goes through Omarchy's o.window helper so
+  // floating workspaces count it as floating on its own account and leave
+  // its size and position alone; plain hl.window_rule is the fallback.
 
+  readonly property string windowTitle: "rdf.notes"
   readonly property var barWindow: button.QsWindow.window
-  readonly property real pinnedCardWidth: kbPanel.fittedContentWidth(root.cardWidth)
-  readonly property real pinnedCardHeight: kbPanel.fittedContentHeight(pinnedLoader.item ? pinnedLoader.item.implicitHeight : 0, root.cardCap)
+  readonly property var barScreen: barWindow ? barWindow.screen : null
+  readonly property int defaultWinWidth: kbPanel.fittedContentWidth(root.cardWidth)
+  readonly property int defaultWinHeight: Math.min(root.cardCap, Style.space(520))
+  readonly property int minWinWidth: Style.space(260)
+  readonly property int minWinHeight: Style.space(240)
+
+  // The rule for this showing is in place; the window maps once it is.
+  property bool ruleReady: false
+  readonly property bool wantWindow: root.opened && root.pinned
+
+  onWantWindowChanged: {
+    if (wantWindow) applyRule()
+    else { readGeometry(); ruleReady = false }
+  }
 
   TransformWatcher {
     id: anchorWatcher
@@ -305,134 +330,168 @@ Panel {
     b: button
   }
 
-  readonly property point pinnedOrigin: {
+  // Default spot: under the bar icon, screen-local logical px.
+  function defaultOrigin(w, h) {
     anchorWatcher.transform  // reactive dependency on bar layout
     var win = root.barWindow
-    var scr = pinnedWindow.screen
-    var margin = Style.gapsOut
+    var scr = root.barScreen
     var gap = Style.gapsOut
-    var w = root.pinnedCardWidth
-    var h = root.pinnedCardHeight
-    if (!win || !scr || !root.bar) return Qt.point(margin, margin)
+    if (!win || !scr || !root.bar) return clampBox(gap, gap, w, h)
     var p = button.mapToItem(win.contentItem, 0, 0)
-    var sw = scr.width, sh = scr.height
+    // Measured from the icon, not the bar window: the bar's layer surface
+    // can span the whole screen (its input mask is what keeps it thin).
     var pos = root.bar.position
     var x, y
-    if (pos === "bottom") { x = p.x + button.width / 2 - w / 2; y = sh - win.height - h - gap }
-    else if (pos === "left") { x = win.width + gap; y = p.y + button.height / 2 - h / 2 }
-    else if (pos === "right") { x = sw - win.width - w - gap; y = p.y + button.height / 2 - h / 2 }
-    else { x = p.x + button.width / 2 - w / 2; y = win.height + gap }
-    return clampToScreen(x, y)
+    if (pos === "bottom") { x = p.x + button.width / 2 - w / 2; y = p.y - h - gap }
+    else if (pos === "left") { x = p.x + button.width + gap; y = p.y + button.height / 2 - h / 2 }
+    else if (pos === "right") { x = p.x - w - gap; y = p.y + button.height / 2 - h / 2 }
+    else { x = p.x + button.width / 2 - w / 2; y = p.y + button.height + gap }
+    return clampBox(x, y, w, h)
   }
 
-  // Keep a card-sized box fully on the pinned surface's screen.
-  function clampToScreen(x, y) {
-    var scr = pinnedWindow.screen
-    var margin = Style.gapsOut
-    if (!scr) return Qt.point(Math.round(x), Math.round(y))
-    var w = root.pinnedCardWidth, h = root.pinnedCardHeight
-    x = Math.max(margin, Math.min(x, scr.width - w - margin))
-    y = Math.max(margin, Math.min(y, scr.height - h - margin))
+  // Keep a w×h box fully on the bar's screen.
+  function clampBox(x, y, w, h) {
+    var scr = root.barScreen
+    var m = Style.gapsOut
+    if (scr) {
+      x = Math.max(m, Math.min(x, scr.width - w - m))
+      y = Math.max(m, Math.min(y, scr.height - h - m))
+    }
     return Qt.point(Math.round(x), Math.round(y))
   }
 
-  // Where the pinned card actually sits: the dragged-to spot if there is one
-  // (re-clamped, so a smaller screen or a taller card never pushes it off),
-  // otherwise under the icon.
-  readonly property point pinnedPos: store.hasPinPos
-                                     ? clampToScreen(store.pinX, store.pinY)
-                                     : pinnedOrigin
-
-  // ---- dragging the pinned card -------------------------------------------------
-  //
-  // A layer surface can't follow the pointer smoothly: every margin change is
-  // a compositor round-trip, and pointer coordinates arrive relative to
-  // wherever the surface was when the event was generated, so moving it
-  // mid-drag feeds back into the math and jitters. So, like the bar's own
-  // widget drag, the card stays put while the button is held, a click-through
-  // ghost on an Overlay surface shows where it will land, and the card jumps
-  // there on release. The card not moving also keeps the pointer deltas exact.
-
-  property bool dragging: false
-  property real dragDX: 0
-  property real dragDY: 0
-  readonly property point dragTarget: clampToScreen(pinnedPos.x + dragDX, pinnedPos.y + dragDY)
-
-  function endDrag(commit) {
-    if (!dragging) return
-    if (commit) store.setPinPos(dragTarget.x, dragTarget.y)
-    dragging = false
-    dragDX = 0
-    dragDY = 0
+  // Where and how big the window opens: the saved geometry if there is one.
+  function targetGeometry() {
+    var w = store.pinW > 0 ? Math.max(minWinWidth, store.pinW) : defaultWinWidth
+    var h = store.pinH > 0 ? Math.max(minWinHeight, store.pinH) : defaultWinHeight
+    if (root.barScreen) {
+      w = Math.min(w, root.barScreen.width - 2 * Style.gapsOut)
+      h = Math.min(h, root.barScreen.height - 2 * Style.gapsOut)
+    }
+    var p = store.hasPinPos ? clampBox(store.pinX, store.pinY, w, h) : defaultOrigin(w, h)
+    return { x: p.x, y: p.y, w: Math.round(w), h: Math.round(h) }
   }
 
-  function resetPosition() {
-    endDrag(false)
-    store.resetPinPos()
+  function ruleLua(g) {
+    var title = "^" + root.windowTitle.replace(/\./g, "\\\\.") + "$"
+    return 'local m = { class = "^org\\\\.quickshell$", title = "' + title + '" }\n'
+      + 'local r = { name = "rdf-notes", float = true, size = { ' + g.w + ', ' + g.h + ' }, move = { ' + g.x + ', ' + g.y + ' } }\n'
+      + 'local seen = false\n'
+      + 'if o and o.floating_apps then for _, p in ipairs(o.floating_apps.title) do if p == m.title then seen = true end end end\n'
+      + 'if o and o.window and not seen then o.window(m, r) else r.match = m; hl.window_rule(r) end\n'
   }
 
-  onPinnedChanged: endDrag(false)
+  function applyRule() {
+    if (ruleProc.running) return
+    ruleProc.command = ["hyprctl", "eval", ruleLua(targetGeometry())]
+    ruleProc.running = true
+  }
 
-  PanelWindow {
-    id: ghostWindow
-    visible: root.dragging && pinnedWindow.visible
-    screen: pinnedWindow.screen
-    color: "transparent"
-    exclusionMode: ExclusionMode.Ignore
-    WlrLayershell.namespace: "omarchy-notes-drag-ghost"
-    WlrLayershell.layer: WlrLayer.Overlay
-    WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-    anchors { top: true; bottom: true; left: true; right: true }
-    // Empty input region: visual only, never steals the card's pointer grab.
-    mask: Region {}
-
-    Rectangle {
-      x: root.dragTarget.x
-      y: root.dragTarget.y
-      width: root.pinnedCardWidth
-      height: root.pinnedCardHeight
-      radius: Style.cornerRadius
-      color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.12)
-      border.color: Color.accent
-      border.width: Math.max(1, Style.space(2))
+  Process {
+    id: ruleProc
+    running: false
+    // Map even if the rule failed: a window in the wrong spot beats none.
+    onExited: function(code) {
+      if (code !== 0) console.warn("rdf.notes: hyprctl eval exited " + code)
+      root.ruleReady = true
     }
   }
 
-  PanelWindow {
+  // ---- the live window, as Hyprland sees it --------------------------------------
+
+  function ourToplevel() {
+    var list = Hyprland.toplevels ? Hyprland.toplevels.values : []
+    for (var i = 0; i < list.length; i++) if (list[i].title === root.windowTitle) return list[i]
+    return null
+  }
+
+  function addressOf(t) {
+    var a = t ? String(t.address || "") : ""
+    if (a === "") return ""
+    return a.indexOf("0x") === 0 ? a : "0x" + a
+  }
+
+  // Read where the window is from Hyprland's last report and save it if it
+  // moved or was resized. Positions are kept relative to its monitor.
+  function readGeometry() {
+    var t = ourToplevel()
+    var ipc = t ? t.lastIpcObject : null
+    if (!ipc || !ipc.at || !ipc.size || ipc.floating === false) return
+    var mon = t.monitor && t.monitor.lastIpcObject ? t.monitor.lastIpcObject : null
+    var x = ipc.at[0] - (mon ? mon.x : 0)
+    var y = ipc.at[1] - (mon ? mon.y : 0)
+    var w = ipc.size[0], h = ipc.size[1]
+    if (store.hasPinPos && store.pinX === x && store.pinY === y && store.pinW === w && store.pinH === h) return
+    store.setPinGeometry(x, y, w, h)
+  }
+
+  // Hyprland reports no event for a finished drag or resize, so poll while
+  // the window is up: read the last report, ask for a fresh one.
+  Timer {
+    interval: 1000
+    repeat: true
+    running: pinnedWindow.visible
+    onTriggered: { root.readGeometry(); Hyprland.refreshToplevels() }
+  }
+
+  function dispatchOnWindow(lua) {
+    var addr = addressOf(ourToplevel())
+    if (!/^0x[0-9a-f]+$/i.test(addr)) return false
+    Hyprland.dispatch(lua.replace("%W", 'hl.get_window("address:' + addr + '")'))
+    return true
+  }
+
+  // Move the live window (if any) and remember the spot. Screen-local px.
+  function moveWindowTo(x, y) {
+    var g = targetGeometry()
+    var p = clampBox(x, y, g.w, g.h)
+    store.setPinGeometry(p.x, p.y, g.w, g.h)
+    var t = ourToplevel()
+    var mon = t && t.monitor && t.monitor.lastIpcObject ? t.monitor.lastIpcObject : null
+    dispatchOnWindow('hl.dsp.window.move({ x = ' + (p.x + (mon ? mon.x : 0)) + ', y = ' + (p.y + (mon ? mon.y : 0)) + ', relative = false, window = %W })')
+    return p
+  }
+
+  function resetPosition() {
+    store.resetPinPos()
+    var g = targetGeometry()
+    moveWindowTo(g.x, g.y)
+    store.resetPinPos()
+  }
+
+  // Bar icon while pinned: a window that is open but buried (or on another
+  // workspace) is brought to this workspace and focused; only an already
+  // focused one is closed.
+  function summonOrToggle() {
+    var t = ourToplevel()
+    if (!root.pinned || !pinnedWindow.visible || !t || t.activated) { root.toggle(); return }
+    var ws = Hyprland.focusedWorkspace
+    if (ws && (!t.workspace || t.workspace.id !== ws.id))
+      dispatchOnWindow('hl.dsp.window.move({ workspace = "' + ws.id + '", follow = false, window = %W })')
+    dispatchOnWindow('hl.dsp.focus({ window = %W })')
+  }
+
+  FloatingWindow {
     id: pinnedWindow
-    visible: root.opened && root.pinned
-    screen: root.barWindow ? root.barWindow.screen : null
-    color: "transparent"
-    exclusionMode: ExclusionMode.Ignore
-    WlrLayershell.namespace: "omarchy-notes-pinned"
-    WlrLayershell.layer: WlrLayer.Top
-    // OnDemand: focused when it maps and whenever you click into it; clicking
-    // any window hands focus straight back. Never Exclusive.
-    WlrLayershell.keyboardFocus: visible ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
-    anchors { top: true; left: true }
-    margins { left: root.pinnedPos.x; top: root.pinnedPos.y }
-    onVisibleChanged: if (!visible) root.endDrag(false)
-    implicitWidth: Math.max(1, root.pinnedCardWidth)
-    implicitHeight: Math.max(1, root.pinnedCardHeight)
+    visible: root.wantWindow && root.ruleReady
+    title: root.windowTitle
+    color: Color.popups.background
+    implicitWidth: root.defaultWinWidth
+    implicitHeight: root.defaultWinHeight
+    minimumSize: Qt.size(root.minWinWidth, root.minWinHeight)
 
-    BorderSurface {
-      id: pinnedCard
+    // Closed from Hyprland (SUPER+W): treat it as closing the card.
+    onVisibleChanged: if (!visible && root.wantWindow && root.ruleReady) root.close()
+
+    Loader {
+      id: pinnedLoader
       anchors.fill: parent
-      color: Color.popups.background
-      borderSpec: kbPanel.borderSpec
-      padding: kbPanel.padding
-      radius: Style.cornerRadius
-
-      Loader {
-        id: pinnedLoader
-        anchors.fill: parent
-        anchors.topMargin: pinnedCard.contentTopInset
-        anchors.rightMargin: pinnedCard.contentRightInset
-        anchors.bottomMargin: pinnedCard.contentBottomInset
-        anchors.leftMargin: pinnedCard.contentLeftInset
-        active: pinnedWindow.visible
-        sourceComponent: contentComponent
-        onLoaded: Qt.callLater(function() { if (pinnedLoader.item) pinnedLoader.item.focusEditor() })
+      anchors.margins: kbPanel.padding
+      active: pinnedWindow.visible
+      sourceComponent: contentComponent
+      onLoaded: {
+        item.fillHeight = true
+        Qt.callLater(function() { if (pinnedLoader.item) pinnedLoader.item.focusEditor() })
       }
     }
   }
@@ -446,6 +505,9 @@ Panel {
       id: content
       property alias editor: editor
       property alias keyCatcher: keyCatcher
+      // In the pinned window the card is as tall as the window, and the pad
+      // takes whatever the rest of the card leaves.
+      property bool fillHeight: false
       implicitHeight: column.implicitHeight
 
       // Guards the editor's onTextChanged while we push store text into it.
@@ -511,10 +573,11 @@ Panel {
           else if (t === "C") store.clearClips()
         }
 
-        // Pinned only: the header is a drag handle (double-click = back under
-        // the icon). Declared before the column so the pin button, which
-        // sits above it, keeps its own clicks; the hero's labels don't take
-        // the mouse, so presses on them fall through to here.
+        // Pinned only: the header is a drag handle that hands the move to
+        // Hyprland (double-click = back under the icon). Declared before the
+        // column so the pin button, which sits above it, keeps its own
+        // clicks; the hero's labels don't take the mouse, so presses on them
+        // fall through to here.
         MouseArea {
           id: dragArea
           enabled: root.pinned
@@ -523,26 +586,19 @@ Panel {
           width: Math.max(0, hero.width - hero.trailingInset)
           height: hero.height
           acceptedButtons: Qt.LeftButton
-          preventStealing: true
           hoverEnabled: true
-          cursorShape: root.dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+          cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
           property real pressX: 0
           property real pressY: 0
 
-          onPressed: function(mouse) {
-            pressX = mouse.x
-            pressY = mouse.y
-          }
+          onPressed: function(mouse) { pressX = mouse.x; pressY = mouse.y }
+          // Start the move only once the pointer actually travels, so a
+          // double-click still reaches onDoubleClicked.
           onPositionChanged: function(mouse) {
             if (!pressed) return
-            var dx = mouse.x - pressX, dy = mouse.y - pressY
-            if (!root.dragging && Math.abs(dx) + Math.abs(dy) < Style.space(6)) return
-            root.dragging = true
-            root.dragDX = dx
-            root.dragDY = dy
+            if (Math.abs(mouse.x - pressX) + Math.abs(mouse.y - pressY) < Style.space(4)) return
+            pinnedWindow.startSystemMove()
           }
-          onReleased: root.endDrag(true)
-          onCanceled: root.endDrag(false)
           onDoubleClicked: root.resetPosition()
 
           PanelToolTip {
@@ -598,9 +654,11 @@ Panel {
             readonly property var spec: Border.controlSpec(editor.activeFocus ? "focus" : (hot ? "hover-cursor" : "normal"), root.foreground, Color.accent)
             readonly property real padX: Style.spacing.controlPaddingX
             readonly property real padY: Style.spacing.inputPaddingY
-            implicitHeight: Math.max(content.editorMin,
-                                     Math.min(content.editorMax,
-                                              editor.implicitHeight + padY * 2 + Border.top(spec) + Border.bottom(spec)))
+            implicitHeight: content.fillHeight
+                            ? Math.max(Style.space(60), content.height - content.chromeHeight)
+                            : Math.max(content.editorMin,
+                                       Math.min(content.editorMax,
+                                                editor.implicitHeight + padY * 2 + Border.top(spec) + Border.bottom(spec)))
             color: Style.controlFill(editor.activeFocus, hot, root.foreground, Color.accent)
             borderSpec: spec
             radius: Style.cornerRadius

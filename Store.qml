@@ -8,9 +8,9 @@ import Quickshell.Io
 //                      editor or a synced copy show up live in the card.
 //   <dir>/clips.json — the clip shelf: [{ "text": "...", "at": "<iso>" }],
 //                      newest first.
-//   <dir>/state.json — pin state, whether the pinned card was showing, and
-//                      where it was dragged to (pinX/pinY; absent = under
-//                      the bar icon).
+//   <dir>/state.json — pin state, whether the pinned window was showing,
+//                      and where it sits (pinX/pinY, monitor-local; absent =
+//                      under the bar icon) and its size (pinW/pinH).
 //
 // Writes are atomic. Each FileView guards its own reload against its own
 // in-flight write (pendingSave), otherwise a save can be followed by a load
@@ -192,11 +192,14 @@ Item {
 
   property bool pinned: false
   property bool pinnedVisible: false
-  // Where the pinned card was dragged to, in screen-logical px from the
-  // top-left. hasPinPos false = default spot under the bar icon.
+  // Where the pinned window was moved to, in logical px from its monitor's
+  // top-left. hasPinPos false = default spot under the bar icon. pinW/pinH
+  // are its size, 0 = default.
   property bool hasPinPos: false
   property real pinX: 0
   property real pinY: 0
+  property real pinW: 0
+  property real pinH: 0
   property bool stateLoaded: false
 
   signal ready()
@@ -206,13 +209,15 @@ Item {
     stateView.pendingSave = true
     var obj = { pinned: pinned, pinnedVisible: pinnedVisible }
     if (hasPinPos) { obj.pinX = Math.round(pinX); obj.pinY = Math.round(pinY) }
+    if (pinW > 0 && pinH > 0) { obj.pinW = Math.round(pinW); obj.pinH = Math.round(pinH) }
     stateView.setText(JSON.stringify(obj, null, 2) + "\n")
   }
 
-  function setPinPos(x, y) {
+  function setPinGeometry(x, y, w, h) {
     hasPinPos = true
     pinX = Math.round(x)
     pinY = Math.round(y)
+    if (w > 0 && h > 0) { pinW = Math.round(w); pinH = Math.round(h) }
     saveState()
   }
 
@@ -231,6 +236,9 @@ Item {
         hasPinPos = typeof obj.pinX === "number" && typeof obj.pinY === "number"
                     && isFinite(obj.pinX) && isFinite(obj.pinY)
         if (hasPinPos) { pinX = obj.pinX; pinY = obj.pinY }
+        if (typeof obj.pinW === "number" && typeof obj.pinH === "number" && obj.pinW > 0 && obj.pinH > 0) {
+          pinW = obj.pinW; pinH = obj.pinH
+        }
       }
     } catch (e) {
       // Corrupt — start clean; rewritten on next change.

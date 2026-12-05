@@ -25,13 +25,18 @@ Pinnable, IPC-drivable.
   Stored in `clips.json` next to the notes, capped at `maxClips` (30).
 - **Pin** — the button top-right (or `Ctrl+P`, or middle-click the bar
   icon). Unpinned, the card is a normal popout: click outside to dismiss.
-  Pinned, it stays on screen while you work; the bar icon still toggles it.
-  Pin state persists in `state.json`.
-- **Drag** — pinned, the card's header (title/icon row) is a handle: drag it
-  and an outline follows the pointer, the card lands there on release.
-  Double-click the header to put it back under the bar icon. The spot is
-  saved in `state.json` and clamped to the screen, so a smaller monitor or a
-  taller card never pushes it off.
+  Pinned, it becomes an ordinary floating window (title `rdf.notes`), so it
+  stacks like one: click another window and that one comes over the note,
+  click the note and it comes back. The bar icon brings a buried note (or one
+  on another workspace) to the front on this workspace, and closes it only
+  when it is already focused. Pin state persists in `state.json`.
+- **Move and resize** — pinned, drag the card's header (title/icon row), or
+  move and resize it like any window (`Super`+drag). Double-click the header
+  to put it back under the bar icon. Position and size are saved in
+  `state.json` and clamped to the screen when it opens. On each showing the
+  plugin registers a Hyprland float rule for its window through `hyprctl
+  eval` and Omarchy's `o.window`, so floating workspaces leave its size and
+  spot alone; nothing is written to your Hyprland config.
 
 ## Install
 
@@ -85,7 +90,7 @@ the pad · `Esc` close.
 ```bash
 omarchy-shell rdf.notes toggle|show|hide
 omarchy-shell rdf.notes pin|unpin|togglePin
-omarchy-shell rdf.notes moveTo 300 400         # pinned card to x,y (px from top-left)
+omarchy-shell rdf.notes moveTo 300 400         # pinned window to x,y (px from monitor top-left)
 omarchy-shell rdf.notes resetPosition          # back under the bar icon
 omarchy-shell rdf.notes append "a line for the pad"
 omarchy-shell rdf.notes clipClipboard          # clipboard -> shelf
@@ -99,7 +104,7 @@ omarchy-shell rdf.notes state                  # JSON: opened, pinned, lines, cl
 ## Files
 
 ```
-Panel.qml   bar icon, the card (popout + pinned surface), editor, clip rows, IPC
+Panel.qml   bar icon, the card (popout + pinned window), editor, clip rows, IPC
 Store.qml   notes.md (debounced atomic save, watched), clips.json, state.json
 Links.js    URL detection for ctrl+click / `o`
 ```
