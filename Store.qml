@@ -6,8 +6,6 @@ import Quickshell.Io
 //
 //   <dir>/notes.md   — the notepad text, verbatim. Watched, so edits from an
 //                      editor or a synced copy show up live in the card.
-//   <dir>/clips.json — the clip shelf: [{ "text": "...", "at": "<iso>" }],
-//                      newest first.
 //   <dir>/state.json — pin state, whether the pinned window was showing,
 //                      and where it sits (pinX/pinY, monitor-local; absent =
 //                      under the bar icon) and its size (pinW/pinH).
@@ -19,7 +17,6 @@ Item {
   id: store
 
   property string dir: ""
-  property int maxClips: 30
 
   // ---- notes ----------------------------------------------------------------
 
@@ -34,7 +31,6 @@ Item {
   property int externalRevision: 0
 
   readonly property string notesPath: dir + "/notes.md"
-  readonly property string clipsPath: dir + "/clips.json"
   readonly property string statePath: dir + "/state.json"
 
   // Called by the editor. Debounced save; flush() forces it.
@@ -101,90 +97,6 @@ Item {
       store.saving = false
       store.dirty = true
       console.warn("rdf.notes: failed to save " + store.notesPath + ": " + FileViewError.toString(err))
-    }
-  }
-
-  // ---- clips ----------------------------------------------------------------
-
-  // [{ text, at }], newest first.
-  property var clips: []
-  property bool clipsLoaded: false
-
-  // Returns "added" | "duplicate" | "empty".
-  function addClip(t) {
-    var s = String(t || "")
-    if (s.replace(/\s+$/, "") === "") return "empty"
-    // Same as the newest clip → don't stack duplicates; bump it to the top
-    // if it's further down.
-    var list = clips.slice()
-    for (var i = 0; i < list.length; i++) {
-      if (list[i].text === s) {
-        if (i === 0) return "duplicate"
-        list.splice(i, 1)
-        break
-      }
-    }
-    list.unshift({ text: s, at: new Date().toISOString() })
-    if (list.length > maxClips) list.length = maxClips
-    commitClips(list)
-    return "added"
-  }
-
-  function removeClip(index) {
-    if (index < 0 || index >= clips.length) return false
-    var list = clips.slice()
-    list.splice(index, 1)
-    commitClips(list)
-    return true
-  }
-
-  function clearClips() {
-    if (clips.length === 0) return
-    commitClips([])
-  }
-
-  function commitClips(list) {
-    clips = list
-    clipsView.pendingSave = true
-    clipsView.setText(JSON.stringify(list, null, 2) + "\n")
-  }
-
-  function parseClips(t) {
-    try {
-      var arr = JSON.parse(t)
-      if (!Array.isArray(arr)) return []
-      var out = []
-      for (var i = 0; i < arr.length; i++) {
-        var c = arr[i]
-        if (c && typeof c.text === "string") out.push({ text: c.text, at: typeof c.at === "string" ? c.at : "" })
-      }
-      return out
-    } catch (e) {
-      return []
-    }
-  }
-
-  FileView {
-    id: clipsView
-    property bool pendingSave: false
-    path: store.clipsPath
-    printErrors: false
-    atomicWrites: true
-    watchChanges: true
-    onLoaded: {
-      if (pendingSave) return
-      store.clips = store.parseClips(text())
-      store.clipsLoaded = true
-    }
-    onLoadFailed: function(err) {
-      if (!pendingSave) store.clips = []
-      store.clipsLoaded = true
-    }
-    onFileChanged: if (!pendingSave) reload()
-    onSaved: pendingSave = false
-    onSaveFailed: function(err) {
-      pendingSave = false
-      console.warn("rdf.notes: failed to save " + store.clipsPath + ": " + FileViewError.toString(err))
     }
   }
 

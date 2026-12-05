@@ -9,12 +9,11 @@ import qs.Commons
 import qs.Ui
 import "Links.js" as Links
 
-// rdf.notes — a plain notepad in the bar, plus a clip shelf.
+// rdf.notes — a plain notepad in the bar.
 //
 // One bar icon, one card. The card is a free-text editor over
 // ~/.local/share/omarchy-notes/notes.md that saves itself (debounced,
-// atomic) and follows external edits. Under it, "Clips": paste the current
-// clipboard onto a shelf, copy any clip back with one click.
+// atomic) and follows external edits.
 //
 // Unpinned, the card is a normal shell popout (KeyboardPanel: focus grab,
 // click-outside dismisses, icon underline). Pinned, the same content lives
@@ -45,20 +44,13 @@ Panel {
   }
   readonly property int cardCap: Style.space(Math.max(240, Number(setting("maxHeight", 620)) || 620))
   readonly property int cardWidth: Style.space(Math.max(260, Number(setting("width", 400)) || 400))
-  readonly property int maxClips: Math.max(1, Number(setting("maxClips", 30)) || 30)
-  readonly property int clipRowsVisible: Math.max(1, Number(setting("clipRows", 5)) || 5)
 
   // ---- state ------------------------------------------------------------------
-
-  // Keyboard cursor over the clip shelf (the editor owns focus otherwise).
-  property bool cursorActive: false
-  property int cursorIndex: 0
 
   // Transient one-liner shown in place of the key hint ("Copied", ...).
   property string notice: ""
 
   readonly property bool pinned: store.pinned
-  readonly property var clips: store.clips
   readonly property int lineCount: {
     var t = store.text
     if (t === "") return 0
@@ -75,7 +67,6 @@ Panel {
   implicitHeight: button.implicitHeight
 
   onOpenedChanged: {
-    cursorActive = false
     if (!opened) store.flush()
     if (pinned && store.stateLoaded && store.pinnedVisible !== opened) {
       store.pinnedVisible = opened
@@ -96,103 +87,10 @@ Panel {
     Qt.callLater(function() { if (root.opened && root.contentItem) root.contentItem.focusEditor() })
   }
 
-  // ---- focus / cursor -------------------------------------------------------------
+  // ---- focus / notices --------------------------------------------------------------
 
   function focusEditor() {
-    cursorActive = false
     if (contentItem) contentItem.focusEditor()
-  }
-
-  function focusClips(index) {
-    if (clips.length === 0) return
-    cursorActive = true
-    cursorIndex = Math.max(0, Math.min(clips.length - 1, index))
-    if (contentItem) { contentItem.focusKeys(); contentItem.scrollToClip(cursorIndex) }
-  }
-
-  function setCursor(index) {
-    cursorActive = true
-    cursorIndex = index
-  }
-
-  function moveCursor(dx, dy) {
-    var n = clips.length
-    if (n === 0) { focusEditor(); return }
-    if (!cursorActive) { focusClips(dy < 0 ? n - 1 : 0); return }
-    var next = cursorIndex + dy
-    if (next < 0) { focusEditor(); return }
-    if (next >= n) next = n - 1
-    cursorIndex = next
-    if (contentItem) contentItem.scrollToClip(cursorIndex)
-  }
-
-  // ---- clips ------------------------------------------------------------------------
-
-  function copyText(text, message) {
-    var t = String(text || "")
-    if (t === "") return
-    Quickshell.execDetached(["bash", "-c", "printf %s " + Util.shellQuote(t) + " | wl-copy"])
-    flash(message || "Copied to clipboard")
-  }
-
-  function copyClip(index) {
-    var c = clips[index]
-    if (c) copyText(c.text)
-  }
-
-  function copyCursor() {
-    if (cursorActive) copyClip(cursorIndex)
-  }
-
-  function removeClip(index) {
-    if (!store.removeClip(index)) return
-    var n = clips.length
-    if (n === 0) focusEditor()
-    else if (cursorActive && cursorIndex >= n) cursorIndex = n - 1
-  }
-
-  function removeCursor() {
-    if (cursorActive) removeClip(cursorIndex)
-  }
-
-  function openCursorLink() {
-    if (!cursorActive) return
-    var c = clips[cursorIndex]
-    var href = c ? Links.firstHref(c.text) : ""
-    if (href) Qt.openUrlExternally(href)
-  }
-
-  // Pull the current clipboard onto the shelf.
-  function clipFromClipboard() {
-    if (pasteProc.running) return
-    pasteProc.running = true
-  }
-
-  function addClip(text) {
-    var r = store.addClip(text)
-    if (r === "added") { flash("Clipped"); setCursor(0) }
-    else if (r === "duplicate") flash("Already on the shelf")
-    else flash("Clipboard is empty")
-    return r
-  }
-
-  // Tagged probe so the card can say what actually happened: "T<text>" when
-  // the clipboard has text, "N" when it holds something else (an image, a
-  // file), "E" when it's empty.
-  Process {
-    id: pasteProc
-    running: false
-    command: ["bash", "-c",
-      "out=$(wl-paste --no-newline --type text 2>/dev/null) && printf 'T%s' \"$out\" || { wl-paste --list-types >/dev/null 2>&1 && printf N || printf E; }"]
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        var tag = text.charAt(0)
-        if (tag === "T") root.addClip(text.slice(1))
-        else if (tag === "N") root.flash("Clipboard holds an image, not text", 2600)
-        else root.flash("Clipboard is empty", 2600)
-      }
-    }
   }
 
   function flash(text, ms) {
@@ -212,7 +110,6 @@ Panel {
   Store {
     id: store
     dir: root.dataDir
-    maxClips: root.maxClips
     onReady: if (pinned && pinnedVisible) root.open()
   }
 
@@ -233,23 +130,12 @@ Panel {
     function resetPosition(): string { root.resetPosition(); return "ok" }
     // Append a line to the notepad.
     function append(text: string): string { store.append(text); return "ok" }
-    // Put text on the clip shelf; no argument = the current clipboard.
-    function clip(text: string): string { return text === "" ? (root.clipFromClipboard(), "ok") : root.addClip(text) }
-    function clipClipboard(): string { root.clipFromClipboard(); return "ok" }
-    function copyClip(pos: int): string {
-      if (!root.clips[pos]) return "no such clip"
-      root.copyClip(pos)
-      return "ok"
-    }
-    function removeClip(pos: int): string { return store.removeClip(pos) ? "ok" : "no such clip" }
-    function clearClips(): string { store.clearClips(); return "ok" }
     function text(): string { return store.text }
     function state(): string {
       return JSON.stringify({
         opened: root.opened, pinned: root.pinned, dir: root.dataDir,
         window: store.hasPinPos ? { x: store.pinX, y: store.pinY, w: store.pinW, h: store.pinH } : null,
-        notes: store.notesPath, lines: root.lineCount, dirty: store.dirty,
-        clips: root.clips
+        notes: store.notesPath, lines: root.lineCount, dirty: store.dirty
       })
     }
   }
@@ -519,21 +405,6 @@ Panel {
         editor.cursorPosition = toEnd ? editor.length : Math.min(pos, editor.length)
         syncing = false
       }
-      function scrollToClip(i) {
-        var item = clipRepeater.itemAt(i)
-        if (!item) return
-        Qt.callLater(function() {
-          if (!item) return
-          var top = item.y
-          var bottom = top + item.height
-          var viewTop = clipsFlick.contentY
-          var viewBottom = viewTop + clipsFlick.height
-          var maxY = Math.max(0, clipsFlick.contentHeight - clipsFlick.height)
-          if (top < viewTop) clipsFlick.contentY = Math.max(0, top)
-          else if (bottom > viewBottom) clipsFlick.contentY = Math.min(maxY, bottom - clipsFlick.height)
-        })
-      }
-
       Component.onCompleted: syncFromStore(true)
 
       Connections {
@@ -543,8 +414,7 @@ Panel {
       }
 
       // Everything but the editor, so the editor can grow to fill what's left.
-      readonly property real chromeHeight: clipsBlock.height + footer.height
-                                           + column.spacing * 2
+      readonly property real chromeHeight: footer.height + column.spacing
       readonly property real editorMin: Style.space(150)
       readonly property real editorMax: Math.max(editorMin, root.cardCap - kbPanel.verticalContentInset - chromeHeight)
 
@@ -552,18 +422,11 @@ Panel {
         id: keyCatcher
         anchors.fill: parent
         blocked: editor.activeFocus
-        onMoveRequested: function(dx, dy) { root.moveCursor(dx, dy) }
-        onActivateRequested: root.copyCursor()
         onCloseRequested: root.close()
-        onDeleteRequested: root.removeCursor()
         onTabRequested: function(direction) { root.focusEditor() }
         onTextKey: function(t) {
-          if (t === "i" || t === "a" || t === "e" || t === "/") root.focusEditor()
-          else if (t === "y" || t === "c") root.copyCursor()
-          else if (t === "v" || t === "V") root.clipFromClipboard()
-          else if (t === "p" || t === "P") root.setPinned(!root.pinned)
-          else if (t === "o" || t === "O") root.openCursorLink()
-          else if (t === "C") store.clearClips()
+          if (t === "p" || t === "P") root.setPinned(!root.pinned)
+          else root.focusEditor()
         }
 
         // Pinned only: the hint row along the bottom is a drag handle that
@@ -656,7 +519,6 @@ Panel {
                 tabStopDistance: Style.space(24)
 
                 onTextChanged: if (!content.syncing) store.setText(text)
-                onActiveFocusChanged: if (activeFocus) root.cursorActive = false
 
                 Keys.onPressed: function(event) {
                   var ctrl = event.modifiers & Qt.ControlModifier
@@ -668,9 +530,6 @@ Panel {
                     if (href) Qt.openUrlExternally(href)
                     event.accepted = true
                     return
-                  }
-                  if (event.key === Qt.Key_Tab && root.clips.length > 0) {
-                    root.focusClips(0); event.accepted = true; return
                   }
                 }
 
@@ -687,105 +546,6 @@ Panel {
                       if (href) { Qt.openUrlExternally(href); mouse.accepted = true; return }
                     }
                     mouse.accepted = false
-                  }
-                }
-              }
-            }
-          }
-
-          // -- clips --
-          Column {
-            id: clipsBlock
-            width: parent.width
-            spacing: Style.space(4)
-
-            Item {
-              width: parent.width
-              implicitHeight: Math.max(clipsHeader.implicitHeight, pasteLink.implicitHeight)
-
-              PanelSectionHeader {
-                id: clipsHeader
-                anchors.left: parent.left
-                anchors.leftMargin: Style.space(4)
-                anchors.verticalCenter: parent.verticalCenter
-                text: root.clips.length > 0 ? "Clips · " + root.clips.length : "Clips"
-                foreground: root.foreground
-                fontFamily: root.fontFamily
-              }
-
-              Row {
-                anchors.right: parent.right
-                anchors.rightMargin: Style.space(4)
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: Style.space(14)
-
-                Text {
-                  id: clearLink
-                  visible: root.clips.length > 0
-                  text: "clear"
-                  color: clearHover.hovered ? root.urgent : root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                  font.bold: true
-                  HoverHandler { id: clearHover; cursorShape: Qt.PointingHandCursor }
-                  TapHandler { onTapped: store.clearClips() }
-                  PanelToolTip { visible: clearHover.hovered; text: "Remove every clip (Shift+C)"; fontFamily: root.fontFamily }
-                }
-
-                Text {
-                  id: pasteLink
-                  text: "󰅇 paste"
-                  color: pasteHover.hovered ? root.foreground : root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                  font.bold: true
-                  HoverHandler { id: pasteHover; cursorShape: Qt.PointingHandCursor }
-                  TapHandler { onTapped: root.clipFromClipboard() }
-                  PanelToolTip { visible: pasteHover.hovered; text: "Put the current clipboard on the shelf (v)"; fontFamily: root.fontFamily }
-                }
-              }
-            }
-
-            Flickable {
-              id: clipsFlick
-              width: parent.width
-              implicitHeight: Math.min(clipsList.implicitHeight,
-                                       root.clipRowsVisible * (Style.spacing.popupRowHeight + clipsList.spacing))
-              contentWidth: width
-              contentHeight: clipsList.implicitHeight
-              clip: true
-              boundsBehavior: Flickable.StopAtBounds
-              flickableDirection: Flickable.VerticalFlick
-              interactive: contentHeight > height
-              ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-
-              Column {
-                id: clipsList
-                width: clipsFlick.width
-                spacing: Style.space(2)
-
-                Text {
-                  visible: root.clips.length === 0
-                  width: parent.width
-                  text: "Nothing here — copy something, then 󰅇 paste to park it."
-                  color: root.dim
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                  elide: Text.ElideRight
-                  topPadding: Style.space(4)
-                  bottomPadding: Style.space(4)
-                  leftPadding: Style.space(10)
-                }
-
-                Repeater {
-                  id: clipRepeater
-                  model: root.clips
-                  ClipRow {
-                    required property var modelData
-                    required property int index
-                    width: clipsList.width
-                    clipData: modelData
-                    rowIndex: index
                   }
                 }
               }
@@ -809,102 +569,6 @@ Panel {
             }
           }
         }
-      }
-    }
-  }
-
-  // ---- one clip row -----------------------------------------------------------------
-
-  component ClipRow: CursorSurface {
-    id: row
-    property var clipData: null
-    property int rowIndex: 0
-    readonly property string clipText: clipData ? String(clipData.text) : ""
-    readonly property var lines: clipText.replace(/\s+$/, "").split("\n")
-    readonly property string firstLine: {
-      for (var i = 0; i < lines.length; i++) if (lines[i].trim() !== "") return lines[i].trim()
-      return lines[0] || ""
-    }
-
-    hasCursor: root.cursorActive && root.cursorIndex === rowIndex
-    foreground: root.foreground
-    implicitHeight: Style.spacing.popupRowHeight
-    color: hasCursor ? fill : "transparent"
-
-    MouseArea {
-      anchors.fill: parent
-      hoverEnabled: true
-      cursorShape: Qt.PointingHandCursor
-      onEntered: root.setCursor(row.rowIndex)
-      onPressed: function(mouse) {
-        // Take focus away from the editor so the row keys (y/x/o) work.
-        if (root.contentItem) root.contentItem.focusKeys()
-        root.setCursor(row.rowIndex)
-      }
-      onClicked: root.copyClip(row.rowIndex)
-
-      PanelToolTip {
-        visible: parent.containsMouse && row.lines.length > 1
-        text: row.lines.slice(0, 8).join("\n") + (row.lines.length > 8 ? "\n…" : "")
-        fontFamily: root.fontFamily
-      }
-    }
-
-    RowLayout {
-      anchors.left: parent.left
-      anchors.right: parent.right
-      anchors.verticalCenter: parent.verticalCenter
-      anchors.leftMargin: Style.space(10)
-      anchors.rightMargin: Style.space(6)
-      spacing: Style.space(8)
-
-      Text {
-        Layout.alignment: Qt.AlignVCenter
-        text: "󰅇"
-        color: row.hasCursor ? root.foreground : root.dim
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.body
-      }
-
-      Text {
-        Layout.fillWidth: true
-        Layout.alignment: Qt.AlignVCenter
-        text: row.firstLine
-        color: root.foreground
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.body
-        elide: Text.ElideRight
-        maximumLineCount: 1
-      }
-
-      Text {
-        visible: row.lines.length > 1
-        Layout.alignment: Qt.AlignVCenter
-        text: row.lines.length + " lines"
-        color: root.dim
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.caption
-      }
-
-      PanelActionButton {
-        Layout.alignment: Qt.AlignVCenter
-        iconText: "󰆏"
-        foreground: row.hasCursor ? root.foreground : root.dim
-        hoverColor: root.foreground
-        fontFamily: root.fontFamily
-        tooltipText: "Copy back to clipboard (y)"
-        onClicked: root.copyClip(row.rowIndex)
-      }
-
-      PanelActionButton {
-        visible: row.hasCursor
-        Layout.alignment: Qt.AlignVCenter
-        iconText: "󰅖"
-        foreground: root.foreground
-        hoverColor: root.urgent
-        fontFamily: root.fontFamily
-        tooltipText: "Remove (x)"
-        onClicked: root.removeClip(row.rowIndex)
       }
     }
   }
