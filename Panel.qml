@@ -68,7 +68,7 @@ Panel {
   readonly property string heroMeta: {
     if (notice !== "") return notice
     var status = (store.dirty || store.saving) ? "Saving…" : "Saved"
-    return status + " · " + (pinned ? "pinned" : "click outside to close")
+    return status + " · " + (pinned ? "pinned · drag to move" : "click outside to close")
   }
 
   // Whichever surface is showing owns the live content item.
@@ -233,6 +233,9 @@ Panel {
     function pin(): string { root.setPinned(true); return "ok" }
     function unpin(): string { root.setPinned(false); return "ok" }
     function togglePin(): string { root.setPinned(!root.pinned); return root.pinned ? "pinned" : "unpinned" }
+    // Move the pinned card to x,y (screen px from top-left), or back under the icon.
+    function moveTo(x: int, y: int): string { var p = root.clampToScreen(x, y); store.setPinPos(p.x, p.y); return p.x + "," + p.y }
+    function resetPosition(): string { root.resetPosition(); return "ok" }
     // Append a line to the notepad.
     function append(text: string): string { store.append(text); return "ok" }
     // Put text on the clip shelf; no argument = the current clipboard.
@@ -249,6 +252,7 @@ Panel {
     function state(): string {
       return JSON.stringify({
         opened: root.opened, pinned: root.pinned, dir: root.dataDir,
+        position: store.hasPinPos ? { x: root.pinnedPos.x, y: root.pinnedPos.y } : null,
         notes: store.notesPath, lines: root.lineCount, dirty: store.dirty,
         clips: root.clips
       })
@@ -318,9 +322,80 @@ Panel {
     else if (pos === "left") { x = win.width + gap; y = p.y + button.height / 2 - h / 2 }
     else if (pos === "right") { x = sw - win.width - w - gap; y = p.y + button.height / 2 - h / 2 }
     else { x = p.x + button.width / 2 - w / 2; y = win.height + gap }
-    x = Math.max(margin, Math.min(x, sw - w - margin))
-    y = Math.max(margin, Math.min(y, sh - h - margin))
+    return clampToScreen(x, y)
+  }
+
+  // Keep a card-sized box fully on the pinned surface's screen.
+  function clampToScreen(x, y) {
+    var scr = pinnedWindow.screen
+    var margin = Style.gapsOut
+    if (!scr) return Qt.point(Math.round(x), Math.round(y))
+    var w = root.pinnedCardWidth, h = root.pinnedCardHeight
+    x = Math.max(margin, Math.min(x, scr.width - w - margin))
+    y = Math.max(margin, Math.min(y, scr.height - h - margin))
     return Qt.point(Math.round(x), Math.round(y))
+  }
+
+  // Where the pinned card actually sits: the dragged-to spot if there is one
+  // (re-clamped, so a smaller screen or a taller card never pushes it off),
+  // otherwise under the icon.
+  readonly property point pinnedPos: store.hasPinPos
+                                     ? clampToScreen(store.pinX, store.pinY)
+                                     : pinnedOrigin
+
+  // ---- dragging the pinned card -------------------------------------------------
+  //
+  // A layer surface can't follow the pointer smoothly: every margin change is
+  // a compositor round-trip, and pointer coordinates arrive relative to
+  // wherever the surface was when the event was generated, so moving it
+  // mid-drag feeds back into the math and jitters. So, like the bar's own
+  // widget drag, the card stays put while the button is held, a click-through
+  // ghost on an Overlay surface shows where it will land, and the card jumps
+  // there on release. The card not moving also keeps the pointer deltas exact.
+
+  property bool dragging: false
+  property real dragDX: 0
+  property real dragDY: 0
+  readonly property point dragTarget: clampToScreen(pinnedPos.x + dragDX, pinnedPos.y + dragDY)
+
+  function endDrag(commit) {
+    if (!dragging) return
+    if (commit) store.setPinPos(dragTarget.x, dragTarget.y)
+    dragging = false
+    dragDX = 0
+    dragDY = 0
+  }
+
+  function resetPosition() {
+    endDrag(false)
+    store.resetPinPos()
+  }
+
+  onPinnedChanged: endDrag(false)
+
+  PanelWindow {
+    id: ghostWindow
+    visible: root.dragging && pinnedWindow.visible
+    screen: pinnedWindow.screen
+    color: "transparent"
+    exclusionMode: ExclusionMode.Ignore
+    WlrLayershell.namespace: "omarchy-notes-drag-ghost"
+    WlrLayershell.layer: WlrLayer.Overlay
+    WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+    anchors { top: true; bottom: true; left: true; right: true }
+    // Empty input region: visual only, never steals the card's pointer grab.
+    mask: Region {}
+
+    Rectangle {
+      x: root.dragTarget.x
+      y: root.dragTarget.y
+      width: root.pinnedCardWidth
+      height: root.pinnedCardHeight
+      radius: Style.cornerRadius
+      color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.12)
+      border.color: Color.accent
+      border.width: Math.max(1, Style.space(2))
+    }
   }
 
   PanelWindow {
@@ -335,7 +410,8 @@ Panel {
     // any window hands focus straight back. Never Exclusive.
     WlrLayershell.keyboardFocus: visible ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
     anchors { top: true; left: true }
-    margins { left: root.pinnedOrigin.x; top: root.pinnedOrigin.y }
+    margins { left: root.pinnedPos.x; top: root.pinnedPos.y }
+    onVisibleChanged: if (!visible) root.endDrag(false)
     implicitWidth: Math.max(1, root.pinnedCardWidth)
     implicitHeight: Math.max(1, root.pinnedCardHeight)
 
@@ -433,6 +509,47 @@ Panel {
           else if (t === "p" || t === "P") root.setPinned(!root.pinned)
           else if (t === "o" || t === "O") root.openCursorLink()
           else if (t === "C") store.clearClips()
+        }
+
+        // Pinned only: the header is a drag handle (double-click = back under
+        // the icon). Declared before the column so the pin button, which
+        // sits above it, keeps its own clicks; the hero's labels don't take
+        // the mouse, so presses on them fall through to here.
+        MouseArea {
+          id: dragArea
+          enabled: root.pinned
+          x: column.x + hero.x
+          y: column.y + hero.y
+          width: Math.max(0, hero.width - hero.trailingInset)
+          height: hero.height
+          acceptedButtons: Qt.LeftButton
+          preventStealing: true
+          hoverEnabled: true
+          cursorShape: root.dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+          property real pressX: 0
+          property real pressY: 0
+
+          onPressed: function(mouse) {
+            pressX = mouse.x
+            pressY = mouse.y
+          }
+          onPositionChanged: function(mouse) {
+            if (!pressed) return
+            var dx = mouse.x - pressX, dy = mouse.y - pressY
+            if (!root.dragging && Math.abs(dx) + Math.abs(dy) < Style.space(6)) return
+            root.dragging = true
+            root.dragDX = dx
+            root.dragDY = dy
+          }
+          onReleased: root.endDrag(true)
+          onCanceled: root.endDrag(false)
+          onDoubleClicked: root.resetPosition()
+
+          PanelToolTip {
+            visible: dragArea.containsMouse && !dragArea.pressed
+            text: "Drag to move · double-click to put it back under the icon"
+            fontFamily: root.fontFamily
+          }
         }
 
         Column {

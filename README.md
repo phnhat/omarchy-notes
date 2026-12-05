@@ -27,6 +27,11 @@ Pinnable, IPC-drivable.
   icon). Unpinned, the card is a normal popout: click outside to dismiss.
   Pinned, it stays on screen while you work; the bar icon still toggles it.
   Pin state persists in `state.json`.
+- **Drag** — pinned, the card's header (title/icon row) is a handle: drag it
+  and an outline follows the pointer, the card lands there on release.
+  Double-click the header to put it back under the bar icon. The spot is
+  saved in `state.json` and clamped to the screen, so a smaller monitor or a
+  taller card never pushes it off.
 
 ## Install
 
@@ -80,6 +85,8 @@ the pad · `Esc` close.
 ```bash
 omarchy-shell rdf.notes toggle|show|hide
 omarchy-shell rdf.notes pin|unpin|togglePin
+omarchy-shell rdf.notes moveTo 300 400         # pinned card to x,y (px from top-left)
+omarchy-shell rdf.notes resetPosition          # back under the bar icon
 omarchy-shell rdf.notes append "a line for the pad"
 omarchy-shell rdf.notes clipClipboard          # clipboard -> shelf
 omarchy-shell rdf.notes clip "some text"       # text -> shelf

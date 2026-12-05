@@ -8,7 +8,9 @@ import Quickshell.Io
 //                      editor or a synced copy show up live in the card.
 //   <dir>/clips.json — the clip shelf: [{ "text": "...", "at": "<iso>" }],
 //                      newest first.
-//   <dir>/state.json — pin state and whether the pinned card was showing.
+//   <dir>/state.json — pin state, whether the pinned card was showing, and
+//                      where it was dragged to (pinX/pinY; absent = under
+//                      the bar icon).
 //
 // Writes are atomic. Each FileView guards its own reload against its own
 // in-flight write (pendingSave), otherwise a save can be followed by a load
@@ -190,6 +192,11 @@ Item {
 
   property bool pinned: false
   property bool pinnedVisible: false
+  // Where the pinned card was dragged to, in screen-logical px from the
+  // top-left. hasPinPos false = default spot under the bar icon.
+  property bool hasPinPos: false
+  property real pinX: 0
+  property real pinY: 0
   property bool stateLoaded: false
 
   signal ready()
@@ -197,7 +204,22 @@ Item {
   function saveState() {
     if (!stateLoaded) return
     stateView.pendingSave = true
-    stateView.setText(JSON.stringify({ pinned: pinned, pinnedVisible: pinnedVisible }, null, 2) + "\n")
+    var obj = { pinned: pinned, pinnedVisible: pinnedVisible }
+    if (hasPinPos) { obj.pinX = Math.round(pinX); obj.pinY = Math.round(pinY) }
+    stateView.setText(JSON.stringify(obj, null, 2) + "\n")
+  }
+
+  function setPinPos(x, y) {
+    hasPinPos = true
+    pinX = Math.round(x)
+    pinY = Math.round(y)
+    saveState()
+  }
+
+  function resetPinPos() {
+    if (!hasPinPos) return
+    hasPinPos = false
+    saveState()
   }
 
   function applyState(t) {
@@ -206,6 +228,9 @@ Item {
       if (obj && typeof obj === "object") {
         pinned = obj.pinned === true
         pinnedVisible = obj.pinnedVisible === true
+        hasPinPos = typeof obj.pinX === "number" && typeof obj.pinY === "number"
+                    && isFinite(obj.pinX) && isFinite(obj.pinY)
+        if (hasPinPos) { pinX = obj.pinX; pinY = obj.pinY }
       }
     } catch (e) {
       // Corrupt — start clean; rewritten on next change.
